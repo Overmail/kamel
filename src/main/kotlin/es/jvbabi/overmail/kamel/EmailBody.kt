@@ -45,7 +45,7 @@ internal object EmailBody {
             val contentType = runCatching { ContentType(part.contentType) }.getOrNull()
 
             when {
-                part.disposition?.trim()?.lowercase() == Part.ATTACHMENT -> addAttachment(part, contentType)
+                dispositionOf(part) == Part.ATTACHMENT -> addAttachment(part, contentType)
                 contentType?.match("multipart/*") == true -> add(contentOf(part))
                 contentType == null -> addText(part, contentType, text ?: StringBuilder().also { text = it })
                 contentType.match("text/html") -> addText(part, contentType, html ?: StringBuilder().also { html = it })
@@ -69,12 +69,48 @@ internal object EmailBody {
             if (!includeAttachments) return
 
             attachments += Email.Attachment(
-                fileName = runCatching { part.fileName }.getOrNull()?.let(MimeUtility::decode)?.ifBlank { null },
+                fileName = fileNameOf(part, contentType)?.let(MimeUtility::decode)?.ifBlank { null },
                 contentType = contentType?.baseType?.lowercase() ?: "application/octet-stream",
                 contentId = (part as? MimePart)?.contentID?.trim()?.removeSurrounding("<", ">"),
-                isInline = part.disposition?.trim()?.lowercase() == Part.INLINE,
+                isInline = dispositionOf(part) == Part.INLINE,
                 data = MimeContent.bytesOf(part),
             )
+        }
+
+        /**
+         * The lowercase disposition of [part], or `null` if it has none.
+         *
+         * jakarta.mail rejects the whole header if one of its parameters is malformed - for example
+         * an unquoted encoded word like `filename==?UTF-8?Q?Kaufsbest=C3=A4tigung.pdf?=` - so the
+         * disposition is then read from the raw header, which is all that is needed of it.
+         */
+        private fun dispositionOf(part: Part): String? =
+            runCatching { part.disposition }.getOrElse { rawHeader(part, "Content-Disposition")?.substringBefore(';') }
+                ?.trim()?.lowercase()?.ifEmpty { null }
+
+        /**
+         * The (still encoded) file name of [part]: the `filename` parameter of its disposition, or
+         * else the `name` parameter of its content type. Falls back to a lenient reading of the raw
+         * headers if jakarta.mail cannot parse them.
+         */
+        private fun fileNameOf(part: Part, contentType: ContentType?): String? =
+            runCatching { part.fileName }.getOrNull()
+                ?: rawHeader(part, "Content-Disposition")?.let { parameterOf(it, "filename") }
+                ?: contentType?.getParameter("name")
+                ?: rawHeader(part, "Content-Type")?.let { parameterOf(it, "name") }
+
+        private fun rawHeader(part: Part, name: String): String? =
+            runCatching { part.getHeader(name)?.firstOrNull() }.getOrNull()
+
+        /**
+         * Reads parameter [name] from [header] without validating it: a quoted value up to its closing
+         * quote, an unquoted one up to the next `;`.
+         */
+        private fun parameterOf(header: String, name: String): String? {
+            val match = Regex("""(?:^|;)\s*${Regex.escape(name)}\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))""", RegexOption.IGNORE_CASE)
+                .find(header) ?: return null
+            val quoted = match.groups[1]?.value?.replace(Regex("""\\(.)"""), "$1")
+            return (quoted ?: match.groupValues[2]).trim().ifEmpty { null }
         }
 
         private fun contentOf(part: Part): Any = if (part is MimePart) MimeContent.of(part) else part.content

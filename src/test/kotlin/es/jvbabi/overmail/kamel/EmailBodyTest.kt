@@ -308,6 +308,35 @@ class EmailBodyTest : FunSpec({
             invoice.data.toString(Charsets.US_ASCII) shouldBe "%PDF-"
         }
 
+        test("reads an attachment whose disposition has an unquoted encoded word as file name") {
+            // Regression: jakarta.mail throws a ParseException on `filename==?UTF-8?Q?...?=`, which
+            // used to fail the whole mail.
+            val bodies = bodiesOf(
+                message(
+                    "Content-Type: multipart/mixed; boundary=\"outer\"",
+                    body = """
+                        --outer
+                        Content-Type: text/plain; charset=utf-8
+
+                        Danke
+                        --outer
+                        Content-Type: application/pdf
+                        Content-Transfer-Encoding: base64
+                        Content-Disposition: attachment; filename==?UTF-8?Q?Kaufsbest=C3=A4tigung.pdf?=
+
+                        JVBERi0=
+                        --outer--
+                    """.trimIndent().replace("\n", "\r\n")
+                )
+            )
+
+            bodies.text.trim() shouldBe "Danke"
+            bodies.attachments.size shouldBe 1
+            bodies.attachments[0].fileName shouldBe "Kaufsbestätigung.pdf"
+            bodies.attachments[0].isInline shouldBe false
+            bodies.attachments[0].data.toString(Charsets.US_ASCII) shouldBe "%PDF-"
+        }
+
         test("leaves attachments out unless requested") {
             val parts = EmailBody.parse(mixed, includeAttachments = false)
 
